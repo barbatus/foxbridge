@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/VulpineOS/foxbridge/pkg/cdp"
 )
@@ -181,12 +182,27 @@ func (b *Bridge) handleFoxbridge(conn *cdp.Connection, msg *cdp.Message) (json.R
 }
 
 // evalValue evaluates an expression in the page and decodes its value into out.
+// A page that navigates or reloads destroys its execution context; evaluating
+// in it fails until the new one is reported. These bound the wait for it.
+const (
+	contextRetries    = 25
+	contextRetryDelay = 200 * time.Millisecond
+)
+
 func (b *Bridge) evalValue(conn *cdp.Connection, sessionID, expression string, out interface{}) *cdp.Error {
-	raw, cdpErr := b.handleRuntime(conn, &cdp.Message{
-		SessionID: sessionID,
-		Method:    "Runtime.evaluate",
-		Params:    mustMarshal(map[string]interface{}{"expression": expression, "returnByValue": true}),
-	})
+	var raw json.RawMessage
+	var cdpErr *cdp.Error
+	for attempt := 0; ; attempt++ {
+		raw, cdpErr = b.handleRuntime(conn, &cdp.Message{
+			SessionID: sessionID,
+			Method:    "Runtime.evaluate",
+			Params:    mustMarshal(map[string]interface{}{"expression": expression, "returnByValue": true}),
+		})
+		if cdpErr == nil || attempt == contextRetries || !isLostContext(cdpErr.Message) {
+			break
+		}
+		time.Sleep(contextRetryDelay)
+	}
 	if cdpErr != nil {
 		return cdpErr
 	}
@@ -209,4 +225,8 @@ func (b *Bridge) evalValue(conn *cdp.Connection, sessionID, expression string, o
 		return &cdp.Error{Code: -32000, Message: err.Error()}
 	}
 	return nil
+}
+
+func isLostContext(message string) bool {
+	return strings.Contains(message, "execution context") || strings.Contains(message, "Execution context was destroyed")
 }

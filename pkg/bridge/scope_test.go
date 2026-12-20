@@ -2,8 +2,10 @@ package bridge
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VulpineOS/foxbridge/pkg/cdp"
 )
@@ -115,5 +117,23 @@ func TestFoxbridgeSnapshotAndClick(t *testing.T) {
 	}
 	if _, cdpErr := b.handleFoxbridge(nil, &cdp.Message{SessionID: "s1", Method: "Foxbridge.click", Params: json.RawMessage(`{"x":5,"y":6}`)}); cdpErr != nil {
 		t.Errorf("click by coordinates failed: %s", cdpErr.Message)
+	}
+}
+
+func TestEvalValueRetriesLostContext(t *testing.T) {
+	b, mb := newTestBridge()
+	b.sessions.Add(&cdp.SessionInfo{SessionID: "s1", JugglerSessionID: "j1", TargetID: "t1", Type: "page"})
+	lost := fmt.Errorf("Failed to find execution context with id = id-8")
+	mb.SetResponse("j1", "Runtime.evaluate", nil, lost)
+	go func() {
+		time.Sleep(3 * contextRetryDelay)
+		mb.SetResponse("j1", "Runtime.evaluate", json.RawMessage(`{"result":{"type":"number","value":42}}`), nil)
+	}()
+	var got int
+	if cdpErr := b.evalValue(nil, "s1", "42", &got); cdpErr != nil || got != 42 {
+		t.Fatalf("got %d, err %v", got, cdpErr)
+	}
+	if n := len(mb.CallsForMethod("Runtime.evaluate")); n < 2 {
+		t.Errorf("evaluate called %d times, want a retry", n)
 	}
 }
