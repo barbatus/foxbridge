@@ -191,17 +191,22 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 		var params struct {
 			ProxyServer     string `json:"proxyServer"`
 			ProxyBypassList string `json:"proxyBypassList"`
+			contextIdentity
 		}
 		if msg.Params != nil {
-			json.Unmarshal(msg.Params, &params)
-		}
-		var proxy map[string]interface{}
-		if params.ProxyServer != "" {
-			var cdpErr *cdp.Error
-			if proxy, cdpErr = contextProxyParams(params.ProxyServer, params.ProxyBypassList); cdpErr != nil {
-				return nil, cdpErr
+			if err := json.Unmarshal(msg.Params, &params); err != nil {
+				return nil, &cdp.Error{Code: -32602, Message: "invalid params"}
 			}
 		}
+		var setup []jugglerCall
+		if params.ProxyServer != "" {
+			proxy, cdpErr := contextProxyParams(params.ProxyServer, params.ProxyBypassList)
+			if cdpErr != nil {
+				return nil, cdpErr
+			}
+			setup = append(setup, jugglerCall{"Browser.setContextProxy", proxy})
+		}
+		setup = append(setup, params.contextIdentity.calls()...)
 
 		result, err := b.callJuggler("", "Browser.createBrowserContext", nil)
 		if err != nil {
@@ -213,12 +218,13 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 		}
 		json.Unmarshal(result, &ctxResult)
 
-		if proxy != nil {
-			proxy["browserContextId"] = ctxResult.BrowserContextID
-			if _, err := b.callJuggler("", "Browser.setContextProxy", proxy); err != nil {
-				// Never hand out a context that would silently go direct.
+		for _, call := range setup {
+			call.params["browserContextId"] = ctxResult.BrowserContextID
+			if _, err := b.callJuggler("", call.method, call.params); err != nil {
+				// Never hand out a context without its proxy or identity: it
+				// would go direct or show the default fingerprint.
 				b.callJuggler("", "Browser.removeBrowserContext", map[string]string{"browserContextId": ctxResult.BrowserContextID})
-				return nil, &cdp.Error{Code: -32000, Message: "set context proxy: " + err.Error()}
+				return nil, &cdp.Error{Code: -32000, Message: call.method + ": " + err.Error()}
 			}
 		}
 
