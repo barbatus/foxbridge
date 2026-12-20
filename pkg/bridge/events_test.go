@@ -534,3 +534,23 @@ func TestSetupEventSubscriptions_FileChooserOpened(t *testing.T) {
 	params := json.RawMessage(`{"executionContextId":"ctx-1","multiple":false}`)
 	handlers[0]("jug-s1", params)
 }
+
+func TestExecutionContextCreated_TracksOnlyMainFrameMainWorld(t *testing.T) {
+	b, mb := newTestBridge()
+	b.SetupEventSubscriptions()
+	b.sessions.Add(&cdp.SessionInfo{SessionID: "s1", JugglerSessionID: "jug-s1", TargetID: "t1", Type: "page"})
+	created := mb.handlers["Runtime.executionContextCreated"][0]
+
+	created("jug-s1", json.RawMessage(`{"executionContextId":"main-1","auxData":{"frameId":"main","name":""}}`))
+	created("jug-s1", json.RawMessage(`{"executionContextId":"iframe-1","auxData":{"frameId":"ad-frame","name":""}}`))
+	created("jug-s1", json.RawMessage(`{"executionContextId":"world-1","auxData":{"frameId":"main","name":"utility"}}`))
+	if got := b.latestContextForSession("s1"); got != "main-1" {
+		t.Fatalf("latest = %q after an iframe and an isolated world, want main-1", got)
+	}
+
+	// A navigation replaces the main frame's context.
+	created("jug-s1", json.RawMessage(`{"executionContextId":"main-2","auxData":{"frameId":"main","name":""}}`))
+	if got := b.latestContextForSession("s1"); got != "main-2" {
+		t.Fatalf("latest = %q after navigation, want main-2", got)
+	}
+}
