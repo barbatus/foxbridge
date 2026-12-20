@@ -212,6 +212,21 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 		return json.RawMessage(`{"success":true}`), nil
 
 	case "Target.createBrowserContext":
+		var params struct {
+			ProxyServer     string `json:"proxyServer"`
+			ProxyBypassList string `json:"proxyBypassList"`
+		}
+		if msg.Params != nil {
+			json.Unmarshal(msg.Params, &params)
+		}
+		var proxy map[string]interface{}
+		if params.ProxyServer != "" {
+			var cdpErr *cdp.Error
+			if proxy, cdpErr = contextProxyParams(params.ProxyServer, params.ProxyBypassList); cdpErr != nil {
+				return nil, cdpErr
+			}
+		}
+
 		result, err := b.callJuggler("", "Browser.createBrowserContext", nil)
 		if err != nil {
 			return nil, &cdp.Error{Code: -32000, Message: err.Error()}
@@ -221,6 +236,15 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 			BrowserContextID string `json:"browserContextId"`
 		}
 		json.Unmarshal(result, &ctxResult)
+
+		if proxy != nil {
+			proxy["browserContextId"] = ctxResult.BrowserContextID
+			if _, err := b.callJuggler("", "Browser.setContextProxy", proxy); err != nil {
+				// Never hand out a context that would silently go direct.
+				b.callJuggler("", "Browser.removeBrowserContext", map[string]string{"browserContextId": ctxResult.BrowserContextID})
+				return nil, &cdp.Error{Code: -32000, Message: "set context proxy: " + err.Error()}
+			}
+		}
 
 		return marshalResult(map[string]string{"browserContextId": ctxResult.BrowserContextID})
 
