@@ -108,7 +108,10 @@ func (b *Bridge) HandleMessage(conn *cdp.Connection, msg *cdp.Message) {
 	var result json.RawMessage
 	var cdpErr *cdp.Error
 
+	scopeErr := b.checkScope(conn, msg)
 	switch {
+	case scopeErr != nil:
+		cdpErr = scopeErr
 	case strings.HasPrefix(method, "Target."):
 		result, cdpErr = b.handleTarget(conn, msg)
 	case strings.HasPrefix(method, "Page."):

@@ -41,7 +41,28 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 		}
 		json.Unmarshal(msg.Params, &params)
 
-		if msg.SessionID == "" {
+		if scope := conn.Scope(); scope != "" && msg.SessionID == "" {
+			// Scoped connection: enable auto-attach and replay this context's
+			// existing targets to this connection only.
+			// shortcut: no de-duplication if the client enables auto-attach twice;
+			// track sent pairs per connection if a framework trips on it.
+			b.autoAttach.mu.Lock()
+			b.autoAttach.enabled = b.autoAttach.enabled || params.AutoAttach
+			var pairs []*targetPair
+			for _, pair := range b.autoAttach.pairs {
+				if pair.browserCtxID == scope {
+					pairs = append(pairs, pair)
+				}
+			}
+			b.autoAttach.mu.Unlock()
+			if params.AutoAttach {
+				for _, pair := range pairs {
+					for _, ev := range pairAttachEvents(pair) {
+						conn.Send(ev)
+					}
+				}
+			}
+		} else if msg.SessionID == "" {
 			// Browser-level setAutoAttach: emit pending target attachments immediately.
 			b.autoAttach.mu.Lock()
 			b.autoAttach.enabled = params.AutoAttach
@@ -88,6 +109,9 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 			return nil, &cdp.Error{Code: -32602, Message: "invalid params"}
 		}
 
+		if scope := conn.Scope(); scope != "" {
+			params.BrowserContextID = scope
+		}
 		jugglerParams := map[string]interface{}{}
 		b.setJugglerBrowserContext(jugglerParams, params.BrowserContextID)
 
@@ -132,7 +156,7 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 		}
 
 		info, ok := b.sessions.GetByTarget(params.TargetID)
-		if !ok {
+		if !ok || !inScope(conn, info) {
 			return nil, &cdp.Error{Code: -32000, Message: fmt.Sprintf("target %s not found", params.TargetID)}
 		}
 
@@ -219,6 +243,9 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 	case "Target.getTargets":
 		targets := []map[string]interface{}{}
 		for _, s := range b.sessions.All() {
+			if !inScope(conn, s) {
+				continue
+			}
 			targets = append(targets, map[string]interface{}{
 				"targetId":         s.TargetID,
 				"type":             s.Type,
@@ -240,8 +267,11 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 		}
 
 		// Check if we already have a session for this target.
-		if info, ok := b.sessions.GetByTarget(params.TargetID); ok {
+		if info, ok := b.sessions.GetByTarget(params.TargetID); ok && inScope(conn, info) {
 			return marshalResult(map[string]string{"sessionId": info.SessionID})
+		}
+		if conn.Scope() != "" {
+			return nil, &cdp.Error{Code: -32000, Message: "target not found"}
 		}
 
 		// Create a new CDP session for this target.
@@ -295,6 +325,9 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 
 	case "Target.getBrowserContexts":
 		contexts := b.sessions.GetBrowserContexts()
+		if scope := conn.Scope(); scope != "" {
+			contexts = []string{scope}
+		}
 		if contexts == nil {
 			contexts = []string{}
 		}
@@ -325,7 +358,7 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 				},
 			})
 		}
-		if info, ok := b.sessions.GetByTarget(params.TargetID); ok {
+		if info, ok := b.sessions.GetByTarget(params.TargetID); ok && inScope(conn, info) {
 			return marshalResult(map[string]interface{}{
 				"targetInfo": map[string]interface{}{
 					"targetId":         info.TargetID,

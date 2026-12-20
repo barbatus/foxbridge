@@ -41,6 +41,17 @@ type Connection struct {
 	batchSize  int       // Commands to batch
 	pendingBuf []Message // Buffer for batching
 	batchMu    sync.Mutex
+	// ContextScope confines the connection to one browser context; "" = unrestricted.
+	ContextScope string
+}
+
+// Scope returns the browser context ID this connection is confined to, or ""
+// for an unrestricted (browser-level) connection. Safe on a nil Connection.
+func (c *Connection) Scope() string {
+	if c == nil {
+		return ""
+	}
+	return c.ContextScope
 }
 
 var (
@@ -127,6 +138,10 @@ type Server struct {
 	token    string
 }
 
+// contextPathPrefix is the WebSocket path of a connection confined to one
+// browser context: /devtools/context/<browserContextId>.
+const contextPathPrefix = "/devtools/context/"
+
 // SetToken requires every HTTP and WebSocket request to carry this token, as
 // "Authorization: Bearer <token>" or "?token=<token>". Empty disables the check.
 func (s *Server) SetToken(token string) {
@@ -152,6 +167,40 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// eventContext returns the browser context an outgoing event belongs to, or ""
+// when it cannot be determined.
+func (s *Server) eventContext(msg *Message) string {
+	if s.sessions == nil {
+		return ""
+	}
+	if msg.SessionID != "" {
+		if info, ok := s.sessions.Get(msg.SessionID); ok {
+			return info.BrowserContextID
+		}
+		return ""
+	}
+	var p struct {
+		TargetInfo struct {
+			BrowserContextID string `json:"browserContextId"`
+		} `json:"targetInfo"`
+		TargetID  string `json:"targetId"`
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(msg.Params, &p) != nil {
+		return ""
+	}
+	if p.TargetInfo.BrowserContextID != "" {
+		return p.TargetInfo.BrowserContextID
+	}
+	if info, ok := s.sessions.GetByTarget(p.TargetID); ok {
+		return info.BrowserContextID
+	}
+	if info, ok := s.sessions.Get(p.SessionID); ok {
+		return info.BrowserContextID
+	}
+	return ""
 }
 
 // NewServer creates a CDP server on the given port.
@@ -329,7 +378,17 @@ func (s *Server) Broadcast(msg *Message) {
 
 	data, _ := json.Marshal(msg)
 	log.Printf("[broadcast] %s to %d clients: %s", msg.Method, len(conns), string(data)[:min(len(data), 300)])
+	eventCtx, resolved := "", false
 	for _, c := range conns {
+		// A context-scoped connection only receives events of its own context.
+		if c.ContextScope != "" {
+			if !resolved {
+				eventCtx, resolved = s.eventContext(msg), true
+			}
+			if eventCtx != c.ContextScope {
+				continue
+			}
+		}
 		if err := c.Send(msg); err != nil {
 			log.Printf("[broadcast] send error: %v", err)
 		}
@@ -391,6 +450,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn := &Connection{ws: ws, recorder: s.recorder}
+	if strings.HasPrefix(r.URL.Path, contextPathPrefix) {
+		conn.ContextScope = strings.TrimPrefix(r.URL.Path, contextPathPrefix)
+	}
 	s.connsMu.Lock()
 	s.conns[conn] = struct{}{}
 	s.connsMu.Unlock()
