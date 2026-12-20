@@ -55,6 +55,10 @@ type Bridge struct {
 	deterministicMu      sync.RWMutex
 	deterministicScript  string
 	deterministicApplied map[string]bool // cdpSessionID → script installed
+	// snapshotRefs holds, per CDP session, the CSS path of each element in the
+	// last Foxbridge.getSnapshot; ref N is index N-1.
+	snapshotRefsMu sync.Mutex
+	snapshotRefs   map[string][]string
 }
 
 func (b *Bridge) cdpBrowserContextID(id string) string {
@@ -98,6 +102,7 @@ func New(b backend.Backend, sessions *cdp.SessionManager, server *cdp.Server, is
 		pdfStreams:           make(map[string]string),
 		pendingContextClear:  make(map[string]bool),
 		deterministicApplied: make(map[string]bool),
+		snapshotRefs:         make(map[string][]string),
 	}
 }
 
@@ -112,6 +117,8 @@ func (b *Bridge) HandleMessage(conn *cdp.Connection, msg *cdp.Message) {
 	switch {
 	case scopeErr != nil:
 		cdpErr = scopeErr
+	case strings.HasPrefix(method, "Foxbridge."):
+		result, cdpErr = b.handleFoxbridge(conn, msg)
 	case strings.HasPrefix(method, "Target."):
 		result, cdpErr = b.handleTarget(conn, msg)
 	case strings.HasPrefix(method, "Page."):
