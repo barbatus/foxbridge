@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -32,16 +34,27 @@ type BatchRequest struct {
 
 // Connection represents a single CDP WebSocket connection.
 type Connection struct {
-	ws          *websocket.Conn
-	writeMu     sync.Mutex
-	recorder    FrameRecorder
-	compress    bool         // Enable compression
-	batchSize   int          // Commands to batch
-	pendingBuf  []Message    // Buffer for batching
-	batchMu     sync.Mutex
+	ws         *websocket.Conn
+	writeMu    sync.Mutex
+	recorder   FrameRecorder
+	compress   bool      // Enable compression
+	batchSize  int       // Commands to batch
+	pendingBuf []Message // Buffer for batching
+	batchMu    sync.Mutex
+	// ContextScope confines the connection to one browser context; "" = unrestricted.
+	ContextScope string
 }
 
-var(
+// Scope returns the browser context ID this connection is confined to, or ""
+// for an unrestricted (browser-level) connection. Safe on a nil Connection.
+func (c *Connection) Scope() string {
+	if c == nil {
+		return ""
+	}
+	return c.ContextScope
+}
+
+var (
 	// Compression level (default: best speed)
 	flateLevel = flate.BestSpeed
 )
@@ -52,21 +65,21 @@ func (c *Connection) Send(msg *Message) error {
 	if err != nil {
 		return fmt.Errorf("marshal CDP message: %w", err)
 	}
-	
+
 	// Option 3: Compression - reduces payload size by ~70%
 	if c.compress {
 		data = compressBytes(data)
 	}
-	
+
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	
-	// Option 1: Binary framing (more efficient than text)
-	msgType := websocket.BinaryMessage
+
+	// CDP is JSON over text frames; binary only when the payload is compressed.
+	msgType := websocket.TextMessage
 	if c.compress {
 		msgType = websocket.BinaryMessage
 	}
-	
+
 	if err := c.ws.WriteMessage(msgType, data); err != nil {
 		return err
 	}
@@ -84,15 +97,15 @@ func (c *Connection) SendBatch(msgs []Message) error {
 	if err != nil {
 		return fmt.Errorf("marshal batch: %w", err)
 	}
-	
+
 	// Option 3: Compression for batch
 	if c.compress {
 		data = compressBytes(data)
 	}
-	
+
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	
+
 	msgType := websocket.BinaryMessage
 	if err := c.ws.WriteMessage(msgType, data); err != nil {
 		return err
@@ -122,6 +135,72 @@ type Server struct {
 	sessions *SessionManager
 	serverMu sync.Mutex
 	server   *http.Server
+	token    string
+}
+
+// contextPathPrefix is the WebSocket path of a connection confined to one
+// browser context: /devtools/context/<browserContextId>.
+const contextPathPrefix = "/devtools/context/"
+
+// SetToken requires every HTTP and WebSocket request to carry this token, as
+// "Authorization: Bearer <token>" or "?token=<token>". Empty disables the check.
+func (s *Server) SetToken(token string) {
+	s.token = token
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	if s.token == "" {
+		return true
+	}
+	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer"))
+	if got == "" {
+		got = r.URL.Query().Get("token")
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
+}
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorized(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// eventContext returns the browser context an outgoing event belongs to, or ""
+// when it cannot be determined.
+func (s *Server) eventContext(msg *Message) string {
+	if s.sessions == nil {
+		return ""
+	}
+	if msg.SessionID != "" {
+		if info, ok := s.sessions.Get(msg.SessionID); ok {
+			return info.BrowserContextID
+		}
+		return ""
+	}
+	var p struct {
+		TargetInfo struct {
+			BrowserContextID string `json:"browserContextId"`
+		} `json:"targetInfo"`
+		TargetID  string `json:"targetId"`
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(msg.Params, &p) != nil {
+		return ""
+	}
+	if p.TargetInfo.BrowserContextID != "" {
+		return p.TargetInfo.BrowserContextID
+	}
+	if info, ok := s.sessions.GetByTarget(p.TargetID); ok {
+		return info.BrowserContextID
+	}
+	if info, ok := s.sessions.Get(p.SessionID); ok {
+		return info.BrowserContextID
+	}
+	return ""
 }
 
 // NewServer creates a CDP server on the given port.
@@ -223,7 +302,7 @@ func (s *Server) Start() error {
 	if s.socket != "" {
 		defer os.Remove(s.socket)
 	}
-	srv := &http.Server{Handler: s.mux()}
+	srv := &http.Server{Handler: s.withAuth(s.mux())}
 	s.serverMu.Lock()
 	if s.server != nil {
 		s.serverMu.Unlock()
@@ -299,7 +378,17 @@ func (s *Server) Broadcast(msg *Message) {
 
 	data, _ := json.Marshal(msg)
 	log.Printf("[broadcast] %s to %d clients: %s", msg.Method, len(conns), string(data)[:min(len(data), 300)])
+	eventCtx, resolved := "", false
 	for _, c := range conns {
+		// A context-scoped connection only receives events of its own context.
+		if c.ContextScope != "" {
+			if !resolved {
+				eventCtx, resolved = s.eventContext(msg), true
+			}
+			if eventCtx != c.ContextScope {
+				continue
+			}
+		}
 		if err := c.Send(msg); err != nil {
 			log.Printf("[broadcast] send error: %v", err)
 		}
@@ -361,6 +450,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn := &Connection{ws: ws, recorder: s.recorder}
+	if strings.HasPrefix(r.URL.Path, contextPathPrefix) {
+		conn.ContextScope = strings.TrimPrefix(r.URL.Path, contextPathPrefix)
+	}
 	s.connsMu.Lock()
 	s.conns[conn] = struct{}{}
 	s.connsMu.Unlock()
