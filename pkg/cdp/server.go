@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -32,16 +34,16 @@ type BatchRequest struct {
 
 // Connection represents a single CDP WebSocket connection.
 type Connection struct {
-	ws          *websocket.Conn
-	writeMu     sync.Mutex
-	recorder    FrameRecorder
-	compress    bool         // Enable compression
-	batchSize   int          // Commands to batch
-	pendingBuf  []Message    // Buffer for batching
-	batchMu     sync.Mutex
+	ws         *websocket.Conn
+	writeMu    sync.Mutex
+	recorder   FrameRecorder
+	compress   bool      // Enable compression
+	batchSize  int       // Commands to batch
+	pendingBuf []Message // Buffer for batching
+	batchMu    sync.Mutex
 }
 
-var(
+var (
 	// Compression level (default: best speed)
 	flateLevel = flate.BestSpeed
 )
@@ -52,21 +54,21 @@ func (c *Connection) Send(msg *Message) error {
 	if err != nil {
 		return fmt.Errorf("marshal CDP message: %w", err)
 	}
-	
+
 	// Option 3: Compression - reduces payload size by ~70%
 	if c.compress {
 		data = compressBytes(data)
 	}
-	
+
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	
-	// Option 1: Binary framing (more efficient than text)
-	msgType := websocket.BinaryMessage
+
+	// CDP is JSON over text frames; binary only when the payload is compressed.
+	msgType := websocket.TextMessage
 	if c.compress {
 		msgType = websocket.BinaryMessage
 	}
-	
+
 	if err := c.ws.WriteMessage(msgType, data); err != nil {
 		return err
 	}
@@ -84,15 +86,15 @@ func (c *Connection) SendBatch(msgs []Message) error {
 	if err != nil {
 		return fmt.Errorf("marshal batch: %w", err)
 	}
-	
+
 	// Option 3: Compression for batch
 	if c.compress {
 		data = compressBytes(data)
 	}
-	
+
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	
+
 	msgType := websocket.BinaryMessage
 	if err := c.ws.WriteMessage(msgType, data); err != nil {
 		return err
@@ -122,6 +124,29 @@ type Server struct {
 	sessions *SessionManager
 	serverMu sync.Mutex
 	server   *http.Server
+	token    string
+}
+
+func (s *Server) SetToken(token string) {
+	s.token = token
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	if s.token == "" {
+		return true
+	}
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
+}
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorized(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // NewServer creates a CDP server on the given port.
@@ -223,7 +248,7 @@ func (s *Server) Start() error {
 	if s.socket != "" {
 		defer os.Remove(s.socket)
 	}
-	srv := &http.Server{Handler: s.mux()}
+	srv := &http.Server{Handler: s.withAuth(s.mux())}
 	s.serverMu.Lock()
 	if s.server != nil {
 		s.serverMu.Unlock()
