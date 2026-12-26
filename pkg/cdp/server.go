@@ -127,8 +127,6 @@ type Server struct {
 	token    string
 }
 
-// SetToken requires every HTTP and WebSocket request to carry
-// "Authorization: Bearer <token>". Empty disables the check.
 func (s *Server) SetToken(token string) {
 	s.token = token
 }
