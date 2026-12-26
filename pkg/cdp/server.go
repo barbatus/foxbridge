@@ -127,8 +127,8 @@ type Server struct {
 	token    string
 }
 
-// SetToken requires every HTTP and WebSocket request to carry this token, as
-// "Authorization: Bearer <token>" or "?token=<token>". Empty disables the check.
+// SetToken requires every HTTP and WebSocket request to carry
+// "Authorization: Bearer <token>". Empty disables the check.
 func (s *Server) SetToken(token string) {
 	s.token = token
 }
@@ -137,11 +137,8 @@ func (s *Server) authorized(r *http.Request) bool {
 	if s.token == "" {
 		return true
 	}
-	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer"))
-	if got == "" {
-		got = r.URL.Query().Get("token")
-	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
 }
 
 func (s *Server) withAuth(next http.Handler) http.Handler {
