@@ -442,17 +442,37 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(targets)
 }
 
+func (s *Server) isLocal(r *http.Request) bool {
+	if s.socket != "" {
+		return true
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	scope, scoped := strings.CutPrefix(r.URL.Path, contextPathPrefix)
+	if scoped && scope == "" {
+		http.Error(w, "missing browser context id", http.StatusBadRequest)
+		return
+	}
+	// Unscoped connections see every context, so only local clients get one.
+	if !scoped && !s.isLocal(r) {
+		http.Error(w, "unscoped connections are only allowed locally", http.StatusForbidden)
+		return
+	}
+
 	ws, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("websocket upgrade error: %v", err)
 		return
 	}
 
-	conn := &Connection{ws: ws, recorder: s.recorder}
-	if strings.HasPrefix(r.URL.Path, contextPathPrefix) {
-		conn.ContextScope = strings.TrimPrefix(r.URL.Path, contextPathPrefix)
-	}
+	conn := &Connection{ws: ws, recorder: s.recorder, ContextScope: scope}
 	s.connsMu.Lock()
 	s.conns[conn] = struct{}{}
 	s.connsMu.Unlock()
