@@ -65,15 +65,14 @@ func (b *Bridge) handleInput(conn *cdp.Connection, msg *cdp.Message) (json.RawMe
 		// button 0=left→buttons 1, button 1=middle→buttons 4, button 2=right→buttons 2.
 		// A move names a button only while it is held, as in a drag.
 		buttons := params.Buttons
-		dragging := mouseType == "mousemove" && params.Button != "" && params.Button != "none"
-		if buttons == 0 && (mouseType == "mousedown" || dragging) {
-			switch buttonNum {
-			case 0:
-				buttons = 1
-			case 1:
+		if buttons == 0 && mouseType != "mouseup" {
+			switch {
+			case params.Button == "middle":
 				buttons = 4
-			case 2:
+			case params.Button == "right":
 				buttons = 2
+			case params.Button == "left" || mouseType == "mousedown":
+				buttons = 1
 			}
 		}
 		jugglerParams["buttons"] = buttons
