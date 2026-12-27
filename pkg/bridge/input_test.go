@@ -100,6 +100,39 @@ func TestHandleInput_DispatchMouseEvent_AllFields(t *testing.T) {
 	}
 }
 
+func TestHandleInput_MouseButtonsHeld(t *testing.T) {
+	tests := []struct {
+		name, params string
+		want         float64
+	}{
+		{"press", `{"type":"mousePressed","button":"left"}`, 1},
+		{"drag", `{"type":"mouseMoved","button":"left"}`, 1},
+		{"drag with the right button", `{"type":"mouseMoved","button":"right"}`, 2},
+		{"drag with the middle button", `{"type":"mouseMoved","button":"middle"}`, 4},
+		{"move given only the bitmask", `{"type":"mouseMoved","button":"none","buttons":3}`, 3},
+		{"plain move", `{"type":"mouseMoved","button":"none"}`, 0},
+		{"plain move without a button", `{"type":"mouseMoved"}`, 0},
+		{"release", `{"type":"mouseReleased","button":"left"}`, 0},
+		{"release while another is held", `{"type":"mouseReleased","button":"left","buttons":2}`, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, mb := newTestBridge()
+			if _, err := b.handleInput(nil, &cdp.Message{Method: "Input.dispatchMouseEvent", Params: json.RawMessage(tt.params)}); err != nil {
+				t.Fatal(err.Message)
+			}
+			last, _ := mb.LastCall()
+			var got struct{ Buttons float64 }
+			if err := json.Unmarshal(last.Params, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Buttons != tt.want {
+				t.Errorf("buttons = %v, want %v", got.Buttons, tt.want)
+			}
+		})
+	}
+}
+
 func TestHandleInput_MouseWheel(t *testing.T) {
 	b, mb := newTestBridge()
 	msg := &cdp.Message{
