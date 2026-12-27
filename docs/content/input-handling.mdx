@@ -31,7 +31,7 @@ CDP sends button names as strings. Juggler expects numeric values:
 
 ### Buttons Bitmask
 
-Juggler requires a `buttons` bitmask field on every mouse event. This indicates which buttons are currently held. The bitmask is only populated during `mousedown`:
+Juggler requires a `buttons` bitmask field on every mouse event. This indicates which buttons are currently held. CDP's `buttons` is passed on. If the client leaves it out, `mousedown`, and a `mousemove` that names a button (a drag), derive it from `button`:
 
 | Button | Bitmask value |
 |--------|--------------|
@@ -39,7 +39,7 @@ Juggler requires a `buttons` bitmask field on every mouse event. This indicates 
 | Middle | `4` |
 | Right | `2` |
 
-For `mousemove`, `mouseup`, and `wheel` events, `buttons` is always `0`.
+Otherwise `buttons` is `0`.
 
 ### Additional Fields
 
