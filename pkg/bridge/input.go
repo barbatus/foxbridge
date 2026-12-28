@@ -17,6 +17,7 @@ func (b *Bridge) handleInput(conn *cdp.Connection, msg *cdp.Message) (json.RawMe
 			X          float64 `json:"x"`
 			Y          float64 `json:"y"`
 			Button     string  `json:"button"`
+			Buttons    int     `json:"buttons"`
 			ClickCount int     `json:"clickCount"`
 			Modifiers  int     `json:"modifiers"`
 			DeltaX     float64 `json:"deltaX"`
@@ -59,17 +60,19 @@ func (b *Bridge) handleInput(conn *cdp.Connection, msg *cdp.Message) (json.RawMe
 		jugglerParams["button"] = buttonNum
 		jugglerParams["clickCount"] = params.ClickCount
 		jugglerParams["modifiers"] = params.Modifiers
-		// Juggler requires "buttons" (bitmask of pressed buttons) for all mouse events
-		// button 0=left→buttons 1, button 1=middle→buttons 4, button 2=right→buttons 2
-		buttons := 0
-		if mouseType == "mousedown" {
-			switch buttonNum {
-			case 0:
-				buttons = 1
-			case 1:
+		// Juggler requires "buttons" (bitmask of pressed buttons) for all mouse events.
+		// CDP uses the same bitmask but clients may leave it out, so derive it from the button:
+		// button 0=left→buttons 1, button 1=middle→buttons 4, button 2=right→buttons 2.
+		// A move names a button only while it is held, as in a drag.
+		buttons := params.Buttons
+		if buttons == 0 && mouseType != "mouseup" {
+			switch {
+			case params.Button == "middle":
 				buttons = 4
-			case 2:
+			case params.Button == "right":
 				buttons = 2
+			case params.Button == "left" || mouseType == "mousedown":
+				buttons = 1
 			}
 		}
 		jugglerParams["buttons"] = buttons

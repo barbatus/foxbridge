@@ -42,12 +42,9 @@ func (b *Bridge) handleTarget(conn *cdp.Connection, msg *cdp.Message) (json.RawM
 		json.Unmarshal(msg.Params, &params)
 
 		if scope := conn.Scope(); scope != "" && msg.SessionID == "" {
-			// A client on /devtools/context/<id> asks to auto-attach. Other
-			// sessions share this browser, so: only ever turn auto-attach on,
-			// leave b.autoAttach.pending to the browser-level client, and replay
-			// this context's existing tab+page targets to this connection alone.
-			// shortcut: a second setAutoAttach replays the same targets again;
-			// track sent pairs per connection if a client trips on duplicates.
+			// A session's client asks for its tabs: send it the ones its context
+			// already has, never other sessions' tabs.
+			// shortcut: calling it twice sends the tabs twice.
 			b.autoAttach.mu.Lock()
 			b.autoAttach.enabled = b.autoAttach.enabled || params.AutoAttach
 			var pairs []*targetPair
