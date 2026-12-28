@@ -25,7 +25,7 @@ type Bridge struct {
 	ctxCounter int            // monotonic counter for execution context IDs
 	// loaderMap tracks the last loaderId per frame for lifecycle event consistency
 	loaderMapMu sync.RWMutex
-	loaderMap   map[string]string // loaderKey → last loaderId
+	loaderMap   map[string]string // frameLoaderKey → last loaderId
 	// latestCtx tracks the most recent Juggler execution context per session
 	latestCtxMu sync.RWMutex
 	latestCtx   map[string]string // jugglerSessionID → latest executionContextId
