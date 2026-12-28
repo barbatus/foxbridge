@@ -1095,7 +1095,7 @@ func (b *Bridge) emitEventRaw(method string, params json.RawMessage, sessionID s
 	})
 }
 
-// frameLoaderKey is the key of a session's frame in frameLoaderIDs.
+// frameLoaderKey is the frame ID in the CDP session.
 func frameLoaderKey(cdpSessionID, frameID string) string {
 	return cdpSessionID + "/" + frameID
 }
