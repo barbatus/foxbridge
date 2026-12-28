@@ -244,11 +244,12 @@ func (b *Bridge) SetupEventSubscriptions() {
 
 		cdpSessionID := b.resolveCDPSession(jugglerSessionID)
 		cdpFrameID := b.cdpFrameIDForJugglerSession(jugglerSessionID, ev.FrameID)
+		mainFrame := b.isMainFrame(jugglerSessionID, ev.FrameID)
 
 		// Skip intermediate about:blank navigations during reload/redirect.
 		// Juggler emits navigation to about:blank before navigating to the real URL.
 		// Chrome doesn't do this, and the extra loaderId confuses Puppeteer.
-		if ev.URL == "about:blank" {
+		if mainFrame && ev.URL == "about:blank" {
 			if info, ok := b.sessions.GetByJugglerSession(jugglerSessionID); ok && info.URL != "" && info.URL != "about:blank" {
 				return // skip — this is an intermediate about:blank during reload
 			}
@@ -264,15 +265,17 @@ func (b *Bridge) SetupEventSubscriptions() {
 			b.emitEvent("Runtime.executionContextsCleared", map[string]interface{}{}, cdpSessionID)
 		}
 
-		// Update session URL
-		if info, ok := b.sessions.GetByJugglerSession(jugglerSessionID); ok {
-			info.URL = ev.URL
+		// The tab's URL is the main frame's, not that of an iframe.
+		if mainFrame {
+			if info, ok := b.sessions.GetByJugglerSession(jugglerSessionID); ok {
+				info.URL = ev.URL
+			}
+			b.autoAttach.mu.Lock()
+			if pair, ok := b.autoAttach.pairs[jugglerSessionID]; ok {
+				pair.url = ev.URL
+			}
+			b.autoAttach.mu.Unlock()
 		}
-		b.autoAttach.mu.Lock()
-		if pair, ok := b.autoAttach.pairs[jugglerSessionID]; ok {
-			pair.url = ev.URL
-		}
-		b.autoAttach.mu.Unlock()
 
 		// Use the Juggler navigationId as loaderId for consistency
 		loaderId := ev.NavigationID
@@ -282,7 +285,7 @@ func (b *Bridge) SetupEventSubscriptions() {
 
 		// Store loaderId so Page.eventFired can use the same one
 		b.loaderMapMu.Lock()
-		b.loaderMap[cdpSessionID] = loaderId
+		b.loaderMap[loaderKey(cdpSessionID, ev.FrameID)] = loaderId
 		b.loaderMapMu.Unlock()
 
 		// Emit lifecycle events in Chrome's order
@@ -330,17 +333,23 @@ func (b *Bridge) SetupEventSubscriptions() {
 
 		// Use the same loaderId as the navigation that triggered this event
 		b.loaderMapMu.RLock()
-		loaderId := b.loaderMap[cdpSessionID]
+		loaderId := b.loaderMap[loaderKey(cdpSessionID, ev.FrameID)]
 		b.loaderMapMu.RUnlock()
 		if loaderId == "" {
 			loaderId = "loader-unknown"
 		}
 
+		// Page.loadEventFired and Page.domContentEventFired name no frame: they
+		// are about the main one. Iframes only get lifecycle events.
+		mainFrame := b.isMainFrame(jugglerSessionID, ev.FrameID)
+
 		switch ev.Name {
 		case "load":
-			b.emitEvent("Page.loadEventFired", map[string]interface{}{
-				"timestamp": 0,
-			}, cdpSessionID)
+			if mainFrame {
+				b.emitEvent("Page.loadEventFired", map[string]interface{}{
+					"timestamp": 0,
+				}, cdpSessionID)
+			}
 			b.emitEvent("Page.lifecycleEvent", map[string]interface{}{
 				"frameId":   cdpFrameID,
 				"loaderId":  loaderId,
@@ -354,9 +363,11 @@ func (b *Bridge) SetupEventSubscriptions() {
 			// NOTE: Isolated worlds are NOT re-emitted here.
 			// Puppeteer calls Page.createIsolatedWorld after navigation when needed.
 		case "DOMContentLoaded":
-			b.emitEvent("Page.domContentEventFired", map[string]interface{}{
-				"timestamp": 0,
-			}, cdpSessionID)
+			if mainFrame {
+				b.emitEvent("Page.domContentEventFired", map[string]interface{}{
+					"timestamp": 0,
+				}, cdpSessionID)
+			}
 			b.emitEvent("Page.lifecycleEvent", map[string]interface{}{
 				"frameId":   cdpFrameID,
 				"loaderId":  loaderId,
@@ -601,6 +612,10 @@ func (b *Bridge) SetupEventSubscriptions() {
 
 		cdpSessionID := b.resolveCDPSession(jugglerSessionID)
 		cdpFrameID := b.cdpFrameIDForJugglerSession(jugglerSessionID, ev.FrameID)
+
+		b.loaderMapMu.Lock()
+		delete(b.loaderMap, loaderKey(cdpSessionID, ev.FrameID))
+		b.loaderMapMu.Unlock()
 
 		b.emitEvent("Page.frameDetached", map[string]interface{}{
 			"frameId": cdpFrameID,
@@ -1078,6 +1093,10 @@ func (b *Bridge) emitEventRaw(method string, params json.RawMessage, sessionID s
 		Params:    params,
 		SessionID: sessionID,
 	})
+}
+
+func loaderKey(cdpSessionID, frameID string) string {
+	return cdpSessionID + "/" + frameID
 }
 
 // isMainFrame reports whether frameID is the page's main frame. The main frame
