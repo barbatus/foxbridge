@@ -421,11 +421,16 @@ func (b *Bridge) SetupEventSubscriptions() {
 		b.ctxMap[ctxID] = ev.ExecutionContextID
 		b.ctxMapMu.Unlock()
 
-		// Always track the latest context. Juggler creates/destroys contexts rapidly
-		// during navigation — only the last surviving one matters.
-		b.latestCtxMu.Lock()
-		b.latestCtx[jugglerSessionID] = ev.ExecutionContextID
-		b.latestCtxMu.Unlock()
+		// Track the latest main-world context of the main frame: it is what an
+		// evaluate without a context id means. Juggler replaces it on every
+		// navigation. Iframes and isolated worlds must not take its place: an
+		// iframe that is later removed leaves a dead id behind, and a live one
+		// would run page scripts against the wrong document.
+		if ev.AuxData.Name == "" && b.isMainFrame(jugglerSessionID, ev.AuxData.FrameID) {
+			b.latestCtxMu.Lock()
+			b.latestCtx[jugglerSessionID] = ev.ExecutionContextID
+			b.latestCtxMu.Unlock()
+		}
 
 		cdpFrameID := b.cdpFrameIDForJugglerSession(jugglerSessionID, ev.AuxData.FrameID)
 
@@ -1073,4 +1078,15 @@ func (b *Bridge) emitEventRaw(method string, params json.RawMessage, sessionID s
 		Params:    params,
 		SessionID: sessionID,
 	})
+}
+
+// isMainFrame reports whether frameID is the page's main frame. The main frame
+// is the first frame seen for the page (stored as SessionInfo.FrameID); until it
+// is known, every frame counts.
+func (b *Bridge) isMainFrame(jugglerSessionID, frameID string) bool {
+	info, ok := b.sessions.GetByJugglerSession(jugglerSessionID)
+	if !ok || info.FrameID == "" || frameID == "" {
+		return true
+	}
+	return info.FrameID == frameID
 }
