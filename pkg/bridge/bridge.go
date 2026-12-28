@@ -23,11 +23,10 @@ type Bridge struct {
 	ctxMapMu   sync.RWMutex
 	ctxMap     map[int]string // cdpContextID → jugglerContextID
 	ctxCounter int            // monotonic counter for execution context IDs
-	// loaderMap holds, for each frame (the page or an iframe), the ID of the
-	// document now open in it. Juggler's "finished" event names only the frame,
-	// but CDP clients expect that ID (loaderId) too.
+	// loaderMap holds each frame's loaderId: the ID of the document open in it.
+	// CDP load events need it, but Juggler's name only the frame.
 	loaderMapMu sync.RWMutex
-	loaderMap   map[string]string // frameLoaderKey → last loaderId
+	loaderMap   map[string]string // frameLoaderKey → loaderId
 	// latestCtx tracks the most recent Juggler execution context per session
 	latestCtxMu sync.RWMutex
 	latestCtx   map[string]string // jugglerSessionID → latest executionContextId
