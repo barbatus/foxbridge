@@ -32,6 +32,7 @@ func TestCheckScope(t *testing.T) {
 		{"mine", "Target.disposeBrowserContext", false},
 		{"", "Network.getCookies", false}, // would read the default context
 		{"mine", "Network.getCookies", true},
+		{"mine", "Foxbridge.click", true},
 	}
 	for _, c := range cases {
 		err := b.checkScope(conn, &cdp.Message{SessionID: c.session, Method: c.method})
