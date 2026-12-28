@@ -1095,8 +1095,7 @@ func (b *Bridge) emitEventRaw(method string, params json.RawMessage, sessionID s
 	})
 }
 
-// frameLoaderKey identifies a frame within a session, to look up the loaderId of
-// the document it last loaded.
+// frameLoaderKey is the key of a session's frame in loaderMap.
 func frameLoaderKey(cdpSessionID, frameID string) string {
 	return cdpSessionID + "/" + frameID
 }
