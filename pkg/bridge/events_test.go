@@ -2,10 +2,14 @@ package bridge
 
 import (
 	"encoding/json"
+	"net"
+	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/VulpineOS/foxbridge/pkg/cdp"
+	"github.com/gorilla/websocket"
 )
 
 func TestResolveCDPSession_Empty(t *testing.T) {
@@ -552,5 +556,73 @@ func TestExecutionContextCreated_TracksOnlyMainFrameMainWorld(t *testing.T) {
 	created("jug-s1", json.RawMessage(`{"executionContextId":"main-2","auxData":{"frameId":"main","name":""}}`))
 	if got := b.latestContextForSession("s1"); got != "main-2" {
 		t.Fatalf("latest = %q after navigation, want main-2", got)
+	}
+}
+
+// An iframe must not pass for the page: not its load, its loaderId, nor its URL.
+func TestSetupEventSubscriptions_IframeIsNotThePage(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+
+	mb := newMockBackend()
+	sessions := cdp.NewSessionManager()
+	server := cdp.NewServer(port, func(*cdp.Connection, *cdp.Message) {}, sessions)
+	go server.Start()
+	defer server.Close()
+	var client *websocket.Conn
+	for i := 0; i < 100; i++ {
+		client, _, err = websocket.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(port)+"/devtools/browser/x", nil)
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	b := New(mb, sessions, server)
+	b.SetupEventSubscriptions()
+	sessions.Add(&cdp.SessionInfo{SessionID: "cdp-s1", JugglerSessionID: "jug-s1", TargetID: "t1", FrameID: "main"})
+	fire := func(event, params string) { mb.handlers[event][0]("jug-s1", json.RawMessage(params)) }
+
+	fire("Page.navigationCommitted", `{"frameId":"main","url":"https://example.com/","navigationId":"nav-page"}`)
+	fire("Page.navigationCommitted", `{"frameId":"ad","url":"about:srcdoc","navigationId":"nav-ad"}`)
+	fire("Page.eventFired", `{"frameId":"ad","name":"DOMContentLoaded"}`)
+	fire("Page.eventFired", `{"frameId":"ad","name":"load"}`)
+	fire("Page.eventFired", `{"frameId":"main","name":"DOMContentLoaded"}`)
+	fire("Page.eventFired", `{"frameId":"main","name":"load"}`)
+
+	if info, _ := sessions.Get("cdp-s1"); info.URL != "https://example.com/" {
+		t.Errorf("tab URL = %q", info.URL)
+	}
+
+	var got []string
+	client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for len(got) == 0 || got[len(got)-1] != "load nav-page" {
+		var msg struct {
+			Method string
+			Params struct{ Name, LoaderID string }
+		}
+		if err := client.ReadJSON(&msg); err != nil {
+			t.Fatalf("after %q: %v", got, err)
+		}
+		switch msg.Method {
+		case "Page.loadEventFired", "Page.domContentEventFired":
+			got = append(got, msg.Method)
+		case "Page.lifecycleEvent":
+			if msg.Params.Name == "load" {
+				got = append(got, "load "+msg.Params.LoaderID)
+			}
+		}
+	}
+	want := []string{"load nav-ad", "Page.domContentEventFired", "Page.loadEventFired", "load nav-page"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %q, want %q", got, want)
 	}
 }
