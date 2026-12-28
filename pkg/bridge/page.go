@@ -98,7 +98,7 @@ func (b *Bridge) handlePage(conn *cdp.Connection, msg *cdp.Message) (json.RawMes
 
 			// Store for eventFired consistency
 			b.loaderMapMu.Lock()
-			b.loaderMap[loaderKey(msg.SessionID, frameID)] = loaderId
+			b.loaderMap[frameLoaderKey(msg.SessionID, frameID)] = loaderId
 			b.loaderMapMu.Unlock()
 
 			go func() {
