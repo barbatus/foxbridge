@@ -284,9 +284,9 @@ func (b *Bridge) SetupEventSubscriptions() {
 		}
 
 		// Store loaderId so Page.eventFired can use the same one
-		b.loaderMapMu.Lock()
-		b.loaderMap[frameLoaderKey(cdpSessionID, ev.FrameID)] = loaderId
-		b.loaderMapMu.Unlock()
+		b.frameLoaderIDsMu.Lock()
+		b.frameLoaderIDs[frameLoaderKey(cdpSessionID, ev.FrameID)] = loaderId
+		b.frameLoaderIDsMu.Unlock()
 
 		// Emit lifecycle events in Chrome's order
 		b.emitEvent("Page.lifecycleEvent", map[string]interface{}{
@@ -332,9 +332,9 @@ func (b *Bridge) SetupEventSubscriptions() {
 		cdpFrameID := b.cdpFrameIDForJugglerSession(jugglerSessionID, ev.FrameID)
 
 		// Use the same loaderId as the navigation that triggered this event
-		b.loaderMapMu.RLock()
-		loaderId := b.loaderMap[frameLoaderKey(cdpSessionID, ev.FrameID)]
-		b.loaderMapMu.RUnlock()
+		b.frameLoaderIDsMu.RLock()
+		loaderId := b.frameLoaderIDs[frameLoaderKey(cdpSessionID, ev.FrameID)]
+		b.frameLoaderIDsMu.RUnlock()
 		if loaderId == "" {
 			loaderId = "loader-unknown"
 		}
@@ -613,9 +613,9 @@ func (b *Bridge) SetupEventSubscriptions() {
 		cdpSessionID := b.resolveCDPSession(jugglerSessionID)
 		cdpFrameID := b.cdpFrameIDForJugglerSession(jugglerSessionID, ev.FrameID)
 
-		b.loaderMapMu.Lock()
-		delete(b.loaderMap, frameLoaderKey(cdpSessionID, ev.FrameID))
-		b.loaderMapMu.Unlock()
+		b.frameLoaderIDsMu.Lock()
+		delete(b.frameLoaderIDs, frameLoaderKey(cdpSessionID, ev.FrameID))
+		b.frameLoaderIDsMu.Unlock()
 
 		b.emitEvent("Page.frameDetached", map[string]interface{}{
 			"frameId": cdpFrameID,
@@ -1095,7 +1095,7 @@ func (b *Bridge) emitEventRaw(method string, params json.RawMessage, sessionID s
 	})
 }
 
-// frameLoaderKey is the key of a session's frame in loaderMap.
+// frameLoaderKey is the key of a session's frame in frameLoaderIDs.
 func frameLoaderKey(cdpSessionID, frameID string) string {
 	return cdpSessionID + "/" + frameID
 }

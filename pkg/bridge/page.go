@@ -97,9 +97,9 @@ func (b *Bridge) handlePage(conn *cdp.Connection, msg *cdp.Message) (json.RawMes
 			loaderId := fmt.Sprintf("reload-%d", b.nextCtxID())
 
 			// Store for eventFired consistency
-			b.loaderMapMu.Lock()
-			b.loaderMap[frameLoaderKey(msg.SessionID, frameID)] = loaderId
-			b.loaderMapMu.Unlock()
+			b.frameLoaderIDsMu.Lock()
+			b.frameLoaderIDs[frameLoaderKey(msg.SessionID, frameID)] = loaderId
+			b.frameLoaderIDsMu.Unlock()
 
 			go func() {
 				b.emitEvent("Page.lifecycleEvent", map[string]interface{}{

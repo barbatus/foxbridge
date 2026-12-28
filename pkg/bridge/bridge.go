@@ -20,11 +20,11 @@ type Bridge struct {
 	server     *cdp.Server
 	autoAttach *autoAttachState
 	// ctxMap maps numeric CDP execution context IDs to Juggler execution context ID strings
-	ctxMapMu   sync.RWMutex
-	ctxMap     map[int]string // cdpContextID → jugglerContextID
-	ctxCounter int            // monotonic counter for execution context IDs
-	loaderMapMu sync.RWMutex
-	loaderMap   map[string]string // frameID of the CDP session → loaderId
+	ctxMapMu         sync.RWMutex
+	ctxMap           map[int]string // cdpContextID → jugglerContextID
+	ctxCounter       int            // monotonic counter for execution context IDs
+	frameLoaderIDsMu sync.RWMutex
+	frameLoaderIDs   map[string]string // frameID of the CDP session → loaderId
 	// latestCtx tracks the most recent Juggler execution context per session
 	latestCtxMu sync.RWMutex
 	latestCtx   map[string]string // jugglerSessionID → latest executionContextId
@@ -86,7 +86,7 @@ func New(b backend.Backend, sessions *cdp.SessionManager, server *cdp.Server, is
 		autoAttach:           newAutoAttachState(),
 		ctxMap:               make(map[int]string),
 		ctxCounter:           100,
-		loaderMap:            make(map[string]string),
+		frameLoaderIDs:       make(map[string]string),
 		latestCtx:            make(map[string]string),
 		isolatedWorlds:       make(map[string][]isolatedWorldInfo),
 		nodeObjects:          make(map[int]string),
